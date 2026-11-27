@@ -1,0 +1,204 @@
+services:
+  #--------------------------------
+  # POSTGRESQL
+  #--------------------------------
+  postgres:
+    image: pgvector/pgvector:${POSTGRES_IMAGE_TAG}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DATABASE}
+      POSTGRES_USER: ${POSTGRES_USERNAME}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USERNAME}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - default
+
+  #--------------------------------
+  # REDIS / VALKEY
+  #--------------------------------
+  redis:
+    image: valkey/valkey:${REDIS_IMAGE_TAG}
+    restart: unless-stopped
+    command: ["valkey-server", "--requirepass", "${REDIS_PASSWORD}", "--port", "6379"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a ${REDIS_PASSWORD} ping | grep PONG"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - default
+
+  #--------------------------------
+  # CHATWOOT - MIGRATIONS
+  #--------------------------------
+  migrations:
+    image: chatwoot/chatwoot:${CHATWOOT_VERSION}
+    restart: "no"
+    entrypoint: /app/docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "rails", "db:chatwoot_prepare"]
+    environment:
+      RAILS_ENV: ${RAILS_ENV}
+      NODE_ENV: ${NODE_ENV}
+      INSTALLATION_ENV: docker
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      FRONTEND_URL: ${FRONTEND_URL}
+      POSTGRES_HOST: postgres
+      POSTGRES_DATABASE: ${POSTGRES_DATABASE}
+      POSTGRES_USERNAME: ${POSTGRES_USERNAME}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      REDIS_URL: redis://default:${REDIS_PASSWORD}@redis:6379
+    volumes:
+      - chatwoot_data:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - default
+
+  #--------------------------------
+  # CHATWOOT - WEB
+  #--------------------------------
+  chatwoot:
+    image: chatwoot/chatwoot:${CHATWOOT_VERSION}
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    entrypoint: /app/docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "rails", "s", "-p", "3000", "-b", "0.0.0.0"]
+    environment:
+      RAILS_ENV: ${RAILS_ENV}
+      NODE_ENV: ${NODE_ENV}
+      INSTALLATION_ENV: docker
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      FRONTEND_URL: ${FRONTEND_URL}
+      TZ: ${TZ}
+      POSTGRES_HOST: postgres
+      POSTGRES_DATABASE: ${POSTGRES_DATABASE}
+      POSTGRES_USERNAME: ${POSTGRES_USERNAME}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      REDIS_URL: redis://default:${REDIS_PASSWORD}@redis:6379
+      ENABLE_ACCOUNT_SIGNUP: ${ENABLE_ACCOUNT_SIGNUP}
+      SMTP_ADDRESS: ${SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT}
+      SMTP_USERNAME: ${SMTP_USERNAME}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      MAILER_SENDER_EMAIL: ${SMTP_FROM}
+      MAILER_REPLY_TO: ${MAILER_REPLY_TO}
+    volumes:
+      - chatwoot_data:/app/storage
+      - ./chatwoot/force_reply_to.rb:/app/config/initializers/force_reply_to.rb:ro
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    networks:
+      - default
+
+  #--------------------------------
+  # CHATWOOT - SIDEKIQ
+  #--------------------------------
+  sidekiq:
+    image: chatwoot/chatwoot:${CHATWOOT_VERSION}
+    restart: unless-stopped
+    entrypoint: /app/docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml"]
+    environment:
+      RAILS_ENV: ${RAILS_ENV}
+      NODE_ENV: ${NODE_ENV}
+      INSTALLATION_ENV: docker
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      FRONTEND_URL: ${FRONTEND_URL}
+      TZ: ${TZ}
+      POSTGRES_HOST: postgres
+      POSTGRES_DATABASE: ${POSTGRES_DATABASE}
+      POSTGRES_USERNAME: ${POSTGRES_USERNAME}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      REDIS_URL: redis://default:${REDIS_PASSWORD}@redis:6379
+      ENABLE_ACCOUNT_SIGNUP: ${ENABLE_ACCOUNT_SIGNUP}
+      SMTP_ADDRESS: ${SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT}
+      SMTP_USERNAME: ${SMTP_USERNAME}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      MAILER_SENDER_EMAIL: ${SMTP_FROM}
+      MAILER_REPLY_TO: ${MAILER_REPLY_TO}
+    volumes:
+      - chatwoot_data:/app/storage
+      - ./chatwoot/force_reply_to.rb:/app/config/initializers/force_reply_to.rb:ro
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    networks:
+      - default
+
+  #--------------------------------
+  # EVOLUTION API
+  #--------------------------------
+  evolution_v2:
+    image: evoapicloud/evolution-api:${EVOLUTION_VERSION}
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - SERVER_URL=${SERVER_URL}
+      - TZ=${TZ}
+      - AUTHENTICATION_TYPE=apikey
+      - AUTHENTICATION_API_KEY=${EVOLUTION_API_KEY}
+      - LANGUAGE=pt-BR
+      - DATABASE_ENABLED=true
+      - DATABASE_PROVIDER=postgresql
+      - DATABASE_CONNECTION_URI=postgresql://${POSTGRES_USERNAME}:${POSTGRES_PASSWORD}@postgres:5432/evolution
+      - CACHE_REDIS_ENABLED=true
+      - CACHE_REDIS_URI=redis://:${REDIS_PASSWORD}@redis:6379/2
+      - TYPEBOT_ENABLED=false
+      - CHATWOOT_ENABLED=true
+      - CHATWOOT_MESSAGE_READ=true
+      - CHATWOOT_IMPORT_DATABASE_CONNECTION_URI=postgresql://${POSTGRES_USERNAME}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DATABASE}?sslmode=disable
+    volumes:
+      - evolution_instancesv2:/evolution/instances
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - default
+
+  #--------------------------------
+  # CLOUDFLARE TUNNEL
+  #--------------------------------
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - chatwoot
+      - evolution_v2
+    networks:
+      - default
+
+#--------------------------------
+# VOLUMES
+#--------------------------------
+volumes:
+  postgres_data:
+  redis_data:
+  chatwoot_data:
+  evolution_instancesv2:
+
+#--------------------------------
+# NETWORK
+#--------------------------------
+networks:
+  default:
+    driver: bridge
